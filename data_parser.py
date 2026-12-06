@@ -1,11 +1,14 @@
 """Membaca lore.txt, membersihkan teks, lalu memecahnya jadi chunks."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import re
 from pathlib import Path
 
 from langchain_core.documents import Document
+from PIL import Image, ImageOps
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
@@ -48,6 +51,16 @@ def character_name(path: str | Path) -> str:
     return match.group(1).strip() if match else "Karakter"
 
 
+def image_to_data_uri(raw: bytes, max_side: int = 1024) -> str:
+    """Perkecil foto dan ubah ke data URI JPEG supaya ringan dikirim ke model."""
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))  # putar sesuai orientasi HP
+    img = img.convert("RGB")  # buang transparansi (PNG/WebP)
+    img.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 def parse_history(raw: bytes) -> list[dict[str, str]]:
     """Validasi file cadangan chat sebelum dipakai."""
     data = json.loads(raw.decode("utf-8-sig"))
@@ -69,6 +82,11 @@ if __name__ == "__main__":  # self-check: python data_parser.py
         assert character_name(sample) == "Uji"
         assert len(result) > 2 and all("  " not in d.page_content for d in result)
         assert result[-1].metadata["section"] == "Hobi" and result[-1].page_content.startswith("Hobi")
+    big = io.BytesIO()
+    Image.new("RGBA", (3000, 2000), (255, 0, 0, 128)).save(big, "PNG")
+    uri = image_to_data_uri(big.getvalue())
+    out = Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1])))
+    assert uri.startswith("data:image/jpeg;base64,") and max(out.size) == 1024
     assert parse_history(b'[{"role":"user","content":"hai","x":1}]') == [{"role": "user", "content": "hai"}]
     for bad in (b"{}", b'[{"role":"system","content":"x"}]', b"bukan json"):
         try:
