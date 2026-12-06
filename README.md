@@ -20,5 +20,14 @@ Isi hanya dengan karakter fiksi.
 Jalankan di laptop, lalu buka "Network URL" yang muncul di terminal (HP dan laptop satu WiFi).
 
 ## Catatan
-- Riwayat chat hilang kalau halaman di-refresh. Pakai "Simpan riwayat" dulu, lalu muat lagi lewat sidebar.
+- Riwayat chat tersimpan otomatis di browser kamu (per perangkat), jadi tetap ada setelah Chrome ditutup. Hilang kalau data situs dihapus atau pakai mode penyamaran. "Simpan riwayat" tetap bisa dipakai sebagai cadangan.
 - Cek parser: `python data_parser.py`
+- Kirim foto lewat ikon klip di kolom chat. Groq memakai model qwen/qwen3.8-27b otomatis; OpenAI gpt-4o-mini juga bisa. Untuk Ollama isi model yang mendukung gambar (mis. llava). Foto tidak ikut tersimpan setelah halaman ditutup; teksnya tetap.
+
+## API Key di Streamlit Cloud (tanpa GitHub)
+Di halaman app: Manage app -> Settings -> Secrets, tempel:
+
+    GROQ_API_KEY = "gsk_xxx"
+    APP_PASSWORD = "password-pilihanmu"   # opsional tapi disarankan
+
+Jangan pernah commit key atau file secrets.toml ke GitHub. Tanpa secret, key tetap bisa diketik di sidebar.
