@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import re
+from difflib import SequenceMatcher
 
 from PIL import Image, ImageOps
 
@@ -60,6 +61,34 @@ def parse_history(raw: bytes) -> list[dict[str, str]]:
     return [{"role": m["role"], "content": m["content"]} for m in data]
 
 
+def parse_backup(raw: bytes) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Cadangan baru berisi riwayat dan ingatan; cadangan lama (daftar pesan saja) tetap bisa dimuat."""
+    data = json.loads(raw.decode("utf-8-sig"))
+    if isinstance(data, dict):
+        return parse_history(json.dumps(data.get("messages", [])).encode()), load_facts(json.dumps(data.get("facts", {})))
+    return parse_history(raw), {}
+
+
+def _sentences(text: str) -> list[str]:
+    """Kalimat dinormalisasi (tanpa emoji dan tanda baca); kalimat di bawah 4 kata dilewati."""
+    parts = (" ".join(re.sub(r"[^\w\s]|_", "", p.lower()).split()) for p in re.split(r"[.!?…\n]+", text))
+    return [s for s in parts if len(s.split()) >= 4]
+
+
+def too_similar(reply: str, previous: list[str], threshold: float = 0.7) -> bool:
+    """True kalau balasan mengulang kalimat atau hampir sama dengan salah satu balasan sebelumnya."""
+    mine = _sentences(reply)
+    if not mine:
+        return False  # balasan sangat pendek ("iya", "hmm") wajar sama
+    for old_text in previous:
+        old = _sentences(old_text)
+        if any(SequenceMatcher(None, a, b).ratio() >= 0.9 for a in mine for b in old):
+            return True
+        if old and SequenceMatcher(None, " ".join(mine), " ".join(old)).ratio() >= threshold:
+            return True
+    return False
+
+
 if __name__ == "__main__":  # self-check: python helpers.py
     big = io.BytesIO()
     Image.new("RGBA", (3000, 2000), (255, 0, 0, 128)).save(big, "PNG")
@@ -79,4 +108,10 @@ if __name__ == "__main__":  # self-check: python helpers.py
         except ValueError:
             continue
         raise AssertionError(bad)
+    assert parse_backup(b'{"messages":[{"role":"user","content":"hai"}],"facts":{"game":"Hades"}}') == ([{"role": "user", "content": "hai"}], {"game": "Hades"})
+    assert parse_backup(b'[{"role":"user","content":"x"}]') == ([{"role": "user", "content": "x"}], {})
+    assert too_similar("Udah makan belum? Aku nungguin kamu dari tadi lho", ["Hai! udah makan belum? Aku nungguin kamu dari tadi lho 🥺"])
+    assert too_similar("Aku capek banget hari ini sumpah", ["Aku capek banget hari ini sumpah deh"])
+    assert not too_similar("Wah seru banget ceritanya, terus gimana?", ["Udah makan belum? Aku nungguin kamu"])
+    assert not too_similar("iya", ["iya"]) and not too_similar("hmm ok", []) and not too_similar("Halo juga kamu", [])
     print("OK")
