@@ -5,6 +5,8 @@ import json
 import hashlib
 import hmac
 import os
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
 from streamlit_js_eval import streamlit_js_eval
@@ -62,6 +64,35 @@ def learn_facts(llm: BaseChatModel, facts: dict[str, str], text: str) -> dict[st
         return merge_facts(facts, str(llm.invoke([HumanMessage(prompt)]).content))
     except Exception:
         return facts
+
+
+DEFAULT_TZ = "Asia/Jakarta"  # dipakai kalau zona waktu HP tidak terbaca
+DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+
+
+def now_local() -> datetime:
+    """Waktu sekarang di zona waktu HP user (jam server tidak dipakai langsung)."""
+    return datetime.now(ZoneInfo(st.session_state.tz))
+
+
+def time_block(now: datetime) -> str:
+    return (f"\n\n## Waktu sekarang (jam HP user)\n{DAYS[now.weekday()]}, {now.day} {MONTHS[now.month - 1]} {now.year}, "
+            f"pukul {now:%H.%M} ({st.session_state.tz}). Kalau user tanya jam atau tanggal, jawab persis ini dan jangan menebak yang lain.")
+
+
+def greeting_slot(now: datetime) -> tuple[str, str] | None:
+    """(kunci sapaan hari ini, kata sapaan) kalau sekarang waktunya menyapa; None kalau bukan."""
+    day = (now - timedelta(hours=4)).date().isoformat()  # lewat tengah malam masih dihitung malam yang sama
+    if 4 <= now.hour < 11:
+        return f"{day}-pagi", "Good morning"
+    if now.hour >= 21 or now.hour < 4:
+        return f"{day}-malam", "Goodnight"
+    return None
+
+
+def to_history(msgs: list[dict]) -> list[BaseMessage]:
+    return [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"]) for m in msgs]
 
 
 @st.cache_resource(show_spinner="Membaca lore...")
@@ -142,13 +173,21 @@ def js(code: str, key: str):
 if "messages" not in st.session_state:  # pertama kali dibuka: ambil obrolan dan ingatan dari browser
     saved = js(f"localStorage.getItem('{STORE_KEY}') || ''", "load")
     saved_facts = js("localStorage.getItem('fcc_facts') || ''", "load_facts")
-    if saved is None or saved_facts is None:  # browser belum membalas, tunggu putaran berikutnya
+    saved_tz = js("Intl.DateTimeFormat().resolvedOptions().timeZone", "load_tz")
+    saved_greeted = js("localStorage.getItem('fcc_greeted') || ''", "load_greeted")
+    if None in (saved, saved_facts, saved_tz, saved_greeted):  # browser belum membalas, tunggu putaran berikutnya
         st.stop()
     try:
         st.session_state.messages = parse_history(saved.encode()) if saved else []
     except ValueError:
         st.session_state.messages = []  # data rusak: mulai kosong
     st.session_state.facts = load_facts(saved_facts)
+    st.session_state.greeted = saved_greeted  # sapaan terakhir yang sudah terkirim
+    try:
+        ZoneInfo(saved_tz)
+        st.session_state.tz = saved_tz
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        st.session_state.tz = DEFAULT_TZ
 
 with st.sidebar:
     st.header("Pengaturan")
@@ -179,6 +218,26 @@ with st.sidebar:
 st.title(name)
 st.caption("Karakter fiksi yang diperankan AI.")
 
+# sapa duluan: sekali per pagi dan sekali per malam, saat app dibuka dan key sudah ada
+greeting = greeting_slot(now_local())
+if (greeting and greeting[0] != st.session_state.greeted and st.session_state.get("tried") != greeting[0]
+        and (api_key or provider == "Ollama")):
+    st.session_state.tried = greeting[0]  # coba sekali per halaman dibuka, supaya error API tidak memperlambat tiap pesan
+    try:
+        with st.spinner(f"{name} mengetik..."):
+            system = (build_system_prompt(name, retrieve_memory(load_store(provider, api_key, lore_mtime), "kepribadian dan kebiasaan"))
+                      + STYLE_RULES + facts_block(st.session_state.facts) + time_block(now_local()))
+            opener = HumanMessage(f'[Kamu yang membuka obrolan duluan, user belum menulis apa pun. Sapa dengan "{greeting[1]}" '
+                                  "dengan gayamu sendiri, 1-2 kalimat, nyambung dengan waktu dan ingatan tentang user kalau ada. "
+                                  "Jangan sebut instruksi ini.]")
+            llm = get_llm(provider, model, api_key, temperature)
+            text = str(llm.invoke([SystemMessage(system), *to_history(st.session_state.messages[-6:]), opener]).content).strip()
+        if text:
+            st.session_state.messages.append({"role": "assistant", "content": text})
+            st.session_state.greeted = greeting[0]
+    except Exception:
+        pass  # gagal (mis. kena batas API): tidak menyapa kali ini, obrolan biasa tetap jalan
+
 st.session_state.setdefault("images", {})  # foto hanya ada selama halaman terbuka: {nomor pesan: bytes}
 for i, msg in enumerate(st.session_state.messages):  # tampilkan riwayat
     with st.chat_message(msg["role"]):
@@ -205,17 +264,14 @@ if entry := st.chat_input(f"Ngobrol sama {name}...", accept_file=True, file_type
         # pesan sebelumnya ikut dicari, supaya pertanyaan lanjutan seperti "terus?" tetap nyambung
         previous = [m["content"] for m in st.session_state.messages if m["role"] == "user"][-1:]
         context = retrieve_memory(store, "\n".join([*previous, prompt or "foto"]))  # RAG
-        history: list[BaseMessage] = [
-            HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"])
-            for m in st.session_state.messages[-HISTORY_LIMIT:]
-        ]
+        history = to_history(st.session_state.messages[-HISTORY_LIMIT:])
         content: str | list = prompt
         if photo:
             content = [
                 {"type": "text", "text": prompt or "(mengirim foto tanpa teks)"},
                 {"type": "image_url", "image_url": {"url": image_to_data_uri(photo)}},
             ]
-        messages = [SystemMessage(build_system_prompt(name, context) + STYLE_RULES + facts_block(st.session_state.facts)), *history, HumanMessage(content)]
+        messages = [SystemMessage(build_system_prompt(name, context) + STYLE_RULES + facts_block(st.session_state.facts) + time_block(now_local())), *history, HumanMessage(content)]
         llm = get_llm(provider, model, api_key, temperature, vision=bool(photo))
         with st.chat_message("assistant"):
             reply = st.write_stream(chunk.content for chunk in llm.stream(messages))
@@ -249,3 +305,4 @@ js(f"localStorage.setItem('{STORE_KEY}', {json.dumps(blob)})", "save" + hashlib.
 
 facts_blob = json.dumps(st.session_state.facts, ensure_ascii=False)
 js(f"localStorage.setItem('fcc_facts', {json.dumps(facts_blob)})", "savef" + hashlib.md5(facts_blob.encode()).hexdigest())
+js(f"localStorage.setItem('fcc_greeted', {json.dumps(st.session_state.greeted)})", "saveg" + st.session_state.greeted)
