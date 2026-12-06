@@ -19,6 +19,19 @@ HISTORY_LIMIT = 20  # jumlah pesan terakhir yang dikirim ke LLM
 GROQ_URL = "https://api.groq.com/openai/v1"  # API Groq kompatibel dengan format OpenAI
 DEFAULT_MODELS = {"Groq": "openai/gpt-oss-120b", "OpenAI": "gpt-4o-mini", "Ollama": "llama3.1"}
 
+# ditempel setelah persona, jadi berlaku untuk persona apa pun
+STYLE_RULES = """
+
+## Cara membalas
+- Tanggapi dulu isi pesan terakhir user, secara spesifik.
+- Sebelum menjawab, lihat balasanmu sebelumnya. Jangan ulangi kalimat, pembuka, penutup, atau pertanyaan yang sama.
+- Pertanyaan perhatian (sudah makan, sudah tidur, lagi apa) hanya kalau topiknya pas, maksimal sekali per obrolan.
+- Tidak perlu selalu menutup balasan dengan pertanyaan.
+- Contoh dialog di persona hanya menunjukkan nada. Jangan salin kalimatnya.
+- Emoji opsional: 0 sampai 2 per balasan, di akhir kalimat, sesuai emosinya, dan jangan sama terus.
+- Pakai emoji asli, bukan teks seperti :) atau :senyum: atau (emoji sedih).
+- Kalau user serius bertanya apakah kamu AI, jawab jujur bahwa kamu program AI."""
+
 
 @st.cache_resource(show_spinner="Membaca lore...")
 def load_store(provider: str, api_key: str, lore_mtime: float) -> Chroma:
@@ -104,7 +117,7 @@ if prompt := st.chat_input(f"Ngobrol sama {name}..."):
             HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"])
             for m in st.session_state.messages[-HISTORY_LIMIT:]
         ]
-        messages = [SystemMessage(build_system_prompt(name, context)), *history, HumanMessage(prompt)]
+        messages = [SystemMessage(build_system_prompt(name, context) + STYLE_RULES), *history, HumanMessage(prompt)]
         llm = get_llm(provider, model, api_key, temperature)
         with st.chat_message("assistant"):
             reply = st.write_stream(chunk.content for chunk in llm.stream(messages))
