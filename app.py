@@ -16,7 +16,8 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
-from data_parser import character_name, image_to_data_uri, load_facts, merge_facts, parse_history
+from data_parser import character_name
+from helpers import image_to_data_uri, load_facts, merge_facts, parse_history
 from memory_engine import LORE_PATH, get_embeddings, ingest_data, retrieve_memory
 from persona_prompt import build_system_prompt
 
