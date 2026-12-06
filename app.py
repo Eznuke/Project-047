@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import hashlib
+import base64
 import hmac
+import io
 import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
+from PIL import Image, ImageOps
 from streamlit_js_eval import streamlit_js_eval
 from langchain_chroma import Chroma
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -17,7 +20,7 @@ from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
 from data_parser import character_name
-from helpers import image_to_data_uri, load_facts, merge_facts, parse_history
+from helpers import image_to_data_uri, load_facts, merge_facts, parse_backup, parse_history, too_similar
 from memory_engine import LORE_PATH, get_embeddings, ingest_data, retrieve_memory
 from persona_prompt import build_system_prompt
 
@@ -39,6 +42,8 @@ STYLE_RULES = """
 - Pakai emoji asli, bukan teks seperti :) atau :senyum: atau (emoji sedih).
 - Kalau user serius bertanya apakah kamu AI, jawab jujur bahwa kamu program AI.
 - Bagian "Ingatan tentang user" di bawah adalah satu-satunya hal yang kamu ingat tentang user. Pakai kalau nyambung, jangan mengarang kenangan; kalau tidak ada, bilang lupa atau tanya lagi.
+- Lore dan ingatan hanya referensi. Jangan memunculkan detail lore yang tidak sedang dibahas user.
+- Balasanmu harus nyambung dengan pesan terakhir user dan alur obrolan, jangan loncat topik. Kalau tidak yakin maksudnya, tanya balik singkat.
 - Kalau user mengirim foto, komentari hanya yang benar-benar terlihat dan jangan mengarang. Jangan menebak siapa orang di foto."""
 
 
@@ -120,7 +125,8 @@ def restore_history() -> None:
     if file is None:
         return
     try:
-        st.session_state.messages = parse_history(file.getvalue())
+        st.session_state.messages, facts = parse_backup(file.getvalue())
+        st.session_state.facts = facts or st.session_state.facts
     except ValueError as exc:
         st.toast(f"Gagal memuat riwayat: {exc}")
 
@@ -171,12 +177,44 @@ def js(code: str, key: str):
     return streamlit_js_eval(js_expressions=f"(()=>{{try{{return {code}}}catch(e){{return ''}}}})()", key=key)
 
 
+def avatar_uri(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def to_avatar(uri: str) -> Image.Image | None:
+    try:
+        return Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1])))
+    except Exception:  # data rusak: pakai ikon standar
+        return None
+
+
+def set_avatar() -> None:
+    """Foto karakter diperkecil dulu supaya ringan disimpan di browser."""
+    f = st.session_state.avatar_up
+    if f is None:
+        return
+    try:
+        img = ImageOps.exif_transpose(Image.open(f)).convert("RGB")
+        img.thumbnail((256, 256))
+        st.session_state.avatar = img
+    except Exception:
+        st.toast("Foto tidak bisa dibaca")
+
+
+def avatar_for(role: str) -> Image.Image | None:
+    return st.session_state.get("avatar") if role == "assistant" else None
+
+
 if "messages" not in st.session_state:  # pertama kali dibuka: ambil obrolan dan ingatan dari browser
     saved = js(f"localStorage.getItem('{STORE_KEY}') || ''", "load")
     saved_facts = js("localStorage.getItem('fcc_facts') || ''", "load_facts")
     saved_tz = js("Intl.DateTimeFormat().resolvedOptions().timeZone", "load_tz")
     saved_greeted = js("localStorage.getItem('fcc_greeted') || ''", "load_greeted")
-    if None in (saved, saved_facts, saved_tz, saved_greeted):  # browser belum membalas, tunggu putaran berikutnya
+    saved_keys = js("localStorage.getItem('fcc_keys') || '{}'", "load_keys")
+    saved_avatar = js("localStorage.getItem('fcc_avatar') || ''", "load_avatar")
+    if None in (saved, saved_facts, saved_tz, saved_greeted, saved_keys, saved_avatar):  # browser belum membalas, tunggu putaran berikutnya
         st.stop()
     try:
         st.session_state.messages = parse_history(saved.encode()) if saved else []
@@ -184,6 +222,11 @@ if "messages" not in st.session_state:  # pertama kali dibuka: ambil obrolan dan
         st.session_state.messages = []  # data rusak: mulai kosong
     st.session_state.facts = load_facts(saved_facts)
     st.session_state.greeted = saved_greeted  # sapaan terakhir yang sudah terkirim
+    try:
+        st.session_state.api_keys = json.loads(saved_keys)  # API key per provider, disimpan di browser
+    except ValueError:
+        st.session_state.api_keys = {}
+    st.session_state.avatar = to_avatar(saved_avatar) if saved_avatar else None
     try:
         ZoneInfo(saved_tz)
         st.session_state.tz = saved_tz
@@ -199,7 +242,9 @@ with st.sidebar:
         if api_key:
             st.caption(f"API Key {provider} dipakai dari Secrets.")
         else:
-            api_key = st.text_input(f"API Key {provider}", type="password")
+            api_key = st.text_input(f"API Key {provider}", type="password", value=st.session_state.api_keys.get(provider, ""), key=f"key_{provider}")
+            if api_key:
+                st.session_state.api_keys[provider] = api_key
     model = st.text_input("Model", value=DEFAULT_MODELS[provider])
     temperature = st.slider("Temperature", 0.0, 1.5, 0.8, 0.1)
     if st.button("Hapus Riwayat Chat", use_container_width=True):
@@ -214,6 +259,7 @@ with st.sidebar:
         if st.session_state.facts and st.button("Hapus semua ingatan", use_container_width=True):
             st.session_state.facts = {}
             st.rerun()
+    st.file_uploader("Foto karakter", type=["png", "jpg", "jpeg"], key="avatar_up", on_change=set_avatar)
     st.file_uploader("Muat riwayat (.json)", type="json", key="backup", on_change=restore_history)
 
 st.title(name)
@@ -241,7 +287,7 @@ if (greeting and greeting[0] != st.session_state.greeted and st.session_state.ge
 
 st.session_state.setdefault("images", {})  # foto hanya ada selama halaman terbuka: {nomor pesan: bytes}
 for i, msg in enumerate(st.session_state.messages):  # tampilkan riwayat
-    with st.chat_message(msg["role"]):
+    with st.chat_message(msg["role"], avatar=avatar_for(msg["role"])):
         if i in st.session_state.images:
             st.image(st.session_state.images[i], width=240)
         st.markdown(msg["content"])
@@ -264,7 +310,7 @@ if entry := st.chat_input(f"Ngobrol sama {name}...", accept_file=True, file_type
         store = load_store(provider, api_key, lore_mtime)
         # pesan sebelumnya ikut dicari, supaya pertanyaan lanjutan seperti "terus?" tetap nyambung
         previous = [m["content"] for m in st.session_state.messages if m["role"] == "user"][-1:]
-        context = retrieve_memory(store, "\n".join([*previous, prompt or "foto"]))  # RAG
+        context = retrieve_memory(store, "\n".join([*previous, prompt or "foto"]), k=3)  # RAG
         history = to_history(st.session_state.messages[-HISTORY_LIMIT:])
         content: str | list = prompt
         if photo:
@@ -274,8 +320,21 @@ if entry := st.chat_input(f"Ngobrol sama {name}...", accept_file=True, file_type
             ]
         messages = [SystemMessage(build_system_prompt(name, context) + STYLE_RULES + facts_block(st.session_state.facts) + time_block(now_local())), *history, HumanMessage(content)]
         llm = get_llm(provider, model, api_key, temperature, vision=bool(photo))
-        with st.chat_message("assistant"):
-            reply = st.write_stream(chunk.content for chunk in llm.stream(messages))
+        past_replies = [m["content"] for m in st.session_state.messages if m["role"] == "assistant"][-6:]
+        with st.chat_message("assistant", avatar=avatar_for("assistant")):
+            box = st.empty()  # supaya balasan yang mengulang bisa diganti
+            with box.container():
+                reply = st.write_stream(chunk.content for chunk in llm.stream(messages))
+            if too_similar(reply, past_replies):  # mengulang kalimat lama: tulis ulang sekali dengan arahan berbeda
+                box.empty()
+                retry_llm = get_llm(provider, model, api_key, min(temperature + 0.3, 1.3), vision=bool(photo))
+                note = SystemMessage(f'Balasanmu barusan terlalu mirip dengan balasan sebelumnya: "{reply}". Tulis ulang yang benar-benar berbeda '
+                                     "(pembuka dan kalimat baru), tetap nyambung dengan pesan terakhir user.")
+                try:
+                    with box.container():
+                        reply = st.write_stream(chunk.content for chunk in retry_llm.stream([*messages, note]))
+                except Exception:  # gagal menulis ulang: pakai balasan pertama
+                    box.markdown(reply)
     except Exception as exc:  # batas UI: tampilkan error, riwayat tetap utuh
         st.error(explain_error(exc))
     else:
@@ -294,7 +353,7 @@ if entry := st.chat_input(f"Ngobrol sama {name}...", accept_file=True, file_type
 if st.session_state.messages:
     st.sidebar.download_button(
         "Simpan riwayat",
-        json.dumps(st.session_state.messages, ensure_ascii=False, indent=2),
+        json.dumps({"messages": st.session_state.messages, "facts": st.session_state.facts}, ensure_ascii=False, indent=2),
         file_name="riwayat_chat.json",
         mime="application/json",
         use_container_width=True,
@@ -307,3 +366,8 @@ js(f"localStorage.setItem('{STORE_KEY}', {json.dumps(blob)})", "save" + hashlib.
 facts_blob = json.dumps(st.session_state.facts, ensure_ascii=False)
 js(f"localStorage.setItem('fcc_facts', {json.dumps(facts_blob)})", "savef" + hashlib.md5(facts_blob.encode()).hexdigest())
 js(f"localStorage.setItem('fcc_greeted', {json.dumps(st.session_state.greeted)})", "saveg" + st.session_state.greeted)
+
+keys_blob = json.dumps(st.session_state.api_keys)
+js(f"localStorage.setItem('fcc_keys', {json.dumps(keys_blob)})", "savek" + hashlib.md5(keys_blob.encode()).hexdigest())
+avatar_blob = avatar_uri(st.session_state.avatar) if st.session_state.avatar else ""
+js(f"localStorage.setItem('fcc_avatar', {json.dumps(avatar_blob)})", "savea" + hashlib.md5(avatar_blob.encode()).hexdigest())
