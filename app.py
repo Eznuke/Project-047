@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 
 import streamlit as st
+from streamlit_js_eval import streamlit_js_eval
 from langchain_chroma import Chroma
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -78,7 +80,22 @@ except (OSError, UnicodeDecodeError) as exc:
     st.error(f"Gagal membaca lore.txt: {exc}")
     st.stop()
 
-st.session_state.setdefault("messages", [])  # memori jangka pendek
+STORE_KEY = "fcc_history"  # nama penyimpanan di browser
+
+
+def js(code: str, key: str):
+    """Jalankan JavaScript di browser; error penyimpanan (mode privat) tidak boleh mematikan app."""
+    return streamlit_js_eval(js_expressions=f"(()=>{{try{{return {code}}}catch(e){{return ''}}}})()", key=key)
+
+
+if "messages" not in st.session_state:  # pertama kali dibuka: ambil obrolan dari browser
+    saved = js(f"localStorage.getItem('{STORE_KEY}') || ''", "load")
+    if saved is None:  # browser belum membalas, tunggu putaran berikutnya
+        st.stop()
+    try:
+        st.session_state.messages = parse_history(saved.encode()) if saved else []
+    except ValueError:
+        st.session_state.messages = []  # data rusak: mulai kosong
 
 with st.sidebar:
     st.header("Pengaturan")
@@ -138,3 +155,7 @@ if st.session_state.messages:
         mime="application/json",
         use_container_width=True,
     )
+
+# simpan setiap kali berubah (termasuk saat riwayat dihapus)
+blob = json.dumps(st.session_state.messages, ensure_ascii=False)
+js(f"localStorage.setItem('{STORE_KEY}', {json.dumps(blob)})", "save" + hashlib.md5(blob.encode()).hexdigest())
