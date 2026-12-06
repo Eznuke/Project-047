@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import hmac
 import os
 
 import streamlit as st
@@ -78,6 +79,25 @@ def explain_error(exc: Exception) -> str:
 
 st.set_page_config(page_title="Fictional Character Companion", page_icon="💬")
 
+
+def secret(name: str) -> str:
+    """Baca dari Streamlit Secrets (tidak ada di GitHub); kosong kalau belum diatur."""
+    try:
+        return str(st.secrets.get(name, ""))
+    except Exception:  # tidak ada file secrets sama sekali
+        return ""
+
+
+# kalau APP_PASSWORD diatur, app terkunci supaya orang yang tahu link-nya tidak memakai kuota API kamu
+if (password := secret("APP_PASSWORD")) and not st.session_state.get("unlocked"):
+    typed = st.text_input("Password", type="password")
+    if typed and hmac.compare_digest(typed, password):
+        st.session_state.unlocked = True
+        st.rerun()
+    if typed:
+        st.error("Password salah.")
+    st.stop()
+
 try:
     name = character_name(LORE_PATH)  # nama dari lore.txt
     lore_mtime = LORE_PATH.stat().st_mtime  # waktu lore terakhir diubah
@@ -107,8 +127,11 @@ with st.sidebar:
     provider = st.radio("Provider", list(DEFAULT_MODELS), horizontal=True)
     api_key = ""
     if provider != "Ollama":
-        env_key = os.getenv(f"{provider.upper()}_API_KEY", "")
-        api_key = st.text_input(f"API Key {provider}", value=env_key, type="password")
+        api_key = secret(f"{provider.upper()}_API_KEY") or os.getenv(f"{provider.upper()}_API_KEY", "")
+        if api_key:
+            st.caption(f"API Key {provider} dipakai dari Secrets.")
+        else:
+            api_key = st.text_input(f"API Key {provider}", type="password")
     model = st.text_input("Model", value=DEFAULT_MODELS[provider])
     temperature = st.slider("Temperature", 0.0, 1.5, 0.8, 0.1)
     if st.button("Hapus Riwayat Chat", use_container_width=True):
