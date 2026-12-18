@@ -6,6 +6,7 @@ langchain-chroma>=0.1.4,<2
 langchain-text-splitters>=0.3,<2
 chromadb>=0.5,<2
 tiktoken>=0.7,<1
+tokenizers>=0.21,<1
 streamlit-js-eval>=0.1.7
 pillow>=10
 tzdata
