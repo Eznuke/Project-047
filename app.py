@@ -7,6 +7,7 @@ import base64
 import hmac
 import io
 import os
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
