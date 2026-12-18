@@ -44,6 +44,8 @@ STYLE_RULES = """
 - Bagian "Ingatan tentang user" di bawah adalah satu-satunya hal yang kamu ingat tentang user. Pakai kalau nyambung, jangan mengarang kenangan; kalau tidak ada, bilang lupa atau tanya lagi.
 - Lore dan ingatan hanya referensi. Jangan memunculkan detail lore yang tidak sedang dibahas user.
 - Balasanmu harus nyambung dengan pesan terakhir user dan alur obrolan, jangan loncat topik. Kalau tidak yakin maksudnya, tanya balik singkat.
+- Kamu hanya bisa mengirim teks. Jangan pernah mengirim atau berpura-pura mengirim foto, gambar, meme, lampiran, atau tautan, dan jangan menulis kalimat seperti "mengirim lampiran". Jangan menulis URL kecuali user yang memintanya.
+- Ikuti gaya bicara persona di atas. Jangan meniru gaya bicara atau format yang muncul di riwayat obrolan atau lore kalau berbeda dari persona.
 - Kalau user mengirim foto, komentari hanya yang benar-benar terlihat dan jangan mengarang. Jangan menebak siapa orang di foto."""
 
 
@@ -97,8 +99,17 @@ def greeting_slot(now: datetime) -> tuple[str, str] | None:
     return None
 
 
+# The model sometimes invents "X sent an attachment: <link>" lines. Dropping them from stored replies stops the pattern
+# from feeding itself through the chat history.
+_FAKE_ATTACHMENT = re.compile(r"^.*(mengirim lampiran|https?://\S+).*$\n?", re.I | re.M)
+
+
+def strip_fake_attachments(text: str) -> str:
+    return _FAKE_ATTACHMENT.sub("", text).strip() or text
+
+
 def to_history(msgs: list[dict]) -> list[BaseMessage]:
-    return [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"]) for m in msgs]
+    return [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(strip_fake_attachments(m["content"])) for m in msgs]
 
 
 @st.cache_resource(show_spinner="Membaca lore...")
